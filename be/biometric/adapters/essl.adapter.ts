@@ -6,6 +6,7 @@ import type {
   BiometricEventType,
   BiometricVerificationType,
 } from '../biometric.types';
+import { parseDeviceTimestamp } from './time.util';
 
 
 /**
@@ -76,11 +77,13 @@ export class EsslBiometricAdapter implements BiometricAdapter {
       throw new Error('Invalid eSSL event payload: must be an object');
     }
 
-    // ── Device Serial Number ──────────────────────────────────────────
+    // ── Device Serial Number / ID ─────────────────────────────────────
+    const deviceId = rawPayload.deviceId ? String(rawPayload.deviceId).trim() : undefined;
     const snRaw =
-      rawPayload.deviceSerialNumber ||
-      rawPayload.SN ||
-      rawPayload.sn ||
+      rawPayload.deviceSerialNumber ??
+      rawPayload.serialNumber ??
+      rawPayload.SN ??
+      rawPayload.sn ??
       '';
     const deviceSerialNumber = snRaw.toString().trim().toUpperCase() || undefined;
 
@@ -148,13 +151,7 @@ export class EsslBiometricAdapter implements BiometricAdapter {
       rawPayload.eventTime ||
       rawPayload.timestamp;
 
-    let eventTime = new Date();
-    if (rawTime) {
-      const parsed = new Date(rawTime);
-      if (!isNaN(parsed.getTime())) {
-        eventTime = parsed;
-      }
-    }
+    const eventTime = parseDeviceTimestamp(rawTime);
 
     // ── Transaction / Log ID ──────────────────────────────────────────
     const rawLogId =
@@ -165,6 +162,7 @@ export class EsslBiometricAdapter implements BiometricAdapter {
     const transactionId = rawLogId ? String(rawLogId).trim() : null;
 
     return {
+      deviceId,
       deviceSerialNumber,
       biometricUserId,
       eventType,

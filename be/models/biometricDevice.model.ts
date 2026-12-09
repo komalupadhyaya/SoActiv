@@ -23,6 +23,7 @@ export interface IBiometricDevice extends Document {
   status: BiometricDeviceStatus;
   isActive: boolean;
   duplicateWindowSeconds: number; // Configurable debounce window
+  webhookSecret?: string | null;  // Optional shared secret for webhook/LAN-agent pushes
   lastPingAt?: Date | null;
   lastCommunicationAt?: Date | null;
   metadata?: Record<string, any>;
@@ -97,6 +98,11 @@ const biometricDeviceSchema = new Schema<IBiometricDevice>(
       type: Number,
       default: 30,
       min: [0, 'Duplicate window cannot be negative'],
+    },
+    webhookSecret: {
+      type: String,
+      trim: true,
+      default: null,
     },
     lastPingAt: {
       type: Date,

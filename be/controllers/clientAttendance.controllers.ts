@@ -342,10 +342,12 @@ export const getTodayAttendanceLogs = async (req: Request, res: Response): Promi
         _id: r._id,
         clientId: client?._id,
         clientName: client?.fullName || 'Member',
+        date: r.date,
         checkInTime: r.checkInTime,
         checkOutTime: r.checkOutTime,
         duration: r.duration,
         status: r.status,
+        createdAt: r.createdAt,
       };
     });
 

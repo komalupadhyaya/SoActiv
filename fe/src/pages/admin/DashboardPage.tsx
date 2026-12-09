@@ -349,7 +349,9 @@ export const DashboardPage: React.FC = () => {
     }));
 
     // Check-ins count for the period
-    const checkIns = todayAttendanceLogs.filter((log) => isDateInFilter(log.date || log.createdAt)).length;
+    const checkIns = todayAttendanceLogs.filter((log) =>
+      isDateInFilter(log.date || log.checkInTime || log.createdAt)
+    ).length;
 
     return {
       sales: totalSales,

@@ -71,13 +71,16 @@ export class BiometricValidator {
   }
 
   /**
-   * Validates registration data for mapping a biometric user to a gym member.
+   * Validates registration data for mapping a biometric user to a member or staff.
    */
   public static validateUserMapping(data: any): ValidationResult {
     const errors: string[] = [];
+    const userType = data.userType || (data.staffId ? 'staff' : 'member');
 
-    if (!data.memberId) {
-      errors.push('Member (Client) ID is required');
+    if (userType === 'staff' && !data.staffId) {
+      errors.push('Staff ID is required when userType is staff');
+    } else if (userType !== 'staff' && !data.memberId) {
+      errors.push('Member (Client) ID is required when userType is member');
     }
 
     if (!data.deviceId) {

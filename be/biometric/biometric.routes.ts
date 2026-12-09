@@ -1,25 +1,34 @@
 // biometric/biometric.routes.ts
 
-import { Router } from 'express';
+import express, { Router } from 'express';
+import multer from 'multer';
 import { BiometricController } from './biometric.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
 
 const router = Router();
+const webhookUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+const rawTextParser = express.text({ type: ['text/plain', 'application/octet-stream'] });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EVENT INGESTION & TEST ENDPOINTS
 // ─────────────────────────────────────────────────────────────────────────────
 
-// Device Event Ingestion (Adapter / Push webhook target)
-router.post('/events', BiometricController.handleBiometricEvent);
+// Device Event Ingestion (auto-detects brand or uses :brand; supports JSON, multipart/form-data, and text/plain)
+router.post('/events', rawTextParser, webhookUpload.any(), BiometricController.handleBiometricEvent);
+router.post('/events/:brand', rawTextParser, webhookUpload.any(), BiometricController.handleBiometricEvent);
 
 // Mock Device Test Event (Runs same business pipeline)
-router.post('/test-event', BiometricController.handleTestEvent);
+router.post('/test-event', rawTextParser, webhookUpload.any(), BiometricController.handleTestEvent);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PROTECTED MANAGEMENT ROUTES (Admin / Superadmin)
 // ─────────────────────────────────────────────────────────────────────────────
 router.use(authMiddleware);
+
+router.get('/brands', BiometricController.getSupportedBrands);
 
 // Device Management
 router.post('/devices', BiometricController.createDevice);
@@ -29,7 +38,7 @@ router.put('/devices/:id', BiometricController.updateDevice);
 router.delete('/devices/:id', BiometricController.deleteDevice);
 router.get('/devices/:id/status', BiometricController.getDeviceStatus);
 
-// Biometric User Mapping
+// Biometric User Mapping (Members & Staff)
 router.post('/users', BiometricController.createBiometricUser);
 router.get('/users', BiometricController.getBiometricUsers);
 router.put('/users/:id', BiometricController.updateBiometricUser);

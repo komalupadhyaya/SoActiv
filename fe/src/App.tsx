@@ -215,7 +215,7 @@ function App() {
                   <Route path="reports" element={<ReportsPage />} />
                   <Route path="profile" element={<UserProfilePage />} />
                   <Route path="staff-attendance" element={<AttendanceSheet />} />
-                  <Route path="attendance" element={<Attendance />} />
+                  <Route path="attendance" element={<CheckInPage />} />
                   <Route path="pt-plans" element={<PTPlansPage />} />
                   <Route path="pt-assignments" element={<PTAssignmentsPage />} />
                    <Route path="announcements" element={<AdminAnnouncementsPage />} />

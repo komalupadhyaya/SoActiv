@@ -10,21 +10,28 @@ import { BiometricEventLog } from '../models/biometricEventLog.model';
 import { Client } from '../models/client.model';
 import type { IClient } from '../models/client.model';
 import { ClientAttendance } from '../models/clientAttendance.model';
+import { Staff } from '../models/staff.model';
+import type { IStaff } from '../models/staff.model';
+import { Attendance } from '../models/staffAttendance.model';
 import type {
   NormalizedBiometricEvent,
   BiometricProcessingResult,
   BiometricReasonCode,
   BiometricProcessingStatus,
+  BiometricUserType,
 } from './biometric.types';
 import { BiometricValidator } from './biometric.validation';
 import { BIOMETRIC_CONSTANTS } from './biometric.constants';
+import ApiError from '../lib/ApiError';
+import { HttpStatusCode } from '../lib/const';
 
 export class BiometricService {
   /**
    * Main pipeline: Ingests and processes a normalized biometric event from ANY adapter/device.
    */
   public static async processBiometricEvent(
-    event: NormalizedBiometricEvent
+    event: NormalizedBiometricEvent,
+    options?: { enforceWebhookSecret?: boolean; providedSecret?: string }
   ): Promise<BiometricProcessingResult> {
     const eventTime = event.eventTime ? new Date(event.eventTime) : new Date();
 
@@ -143,6 +150,42 @@ export class BiometricService {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
+    // STEP 3B: Optional Webhook Secret Verification (for HTTP / LAN-agent pushes)
+    // ─────────────────────────────────────────────────────────────────────────
+    if (options?.enforceWebhookSecret && device.webhookSecret) {
+      if (options.providedSecret !== device.webhookSecret) {
+        await this.createAuditLog({
+          deviceId: device._id,
+          deviceSerialNumber: device.serialNumber,
+          gymId: device.gymId,
+          adminId: device.adminId,
+          biometricUserId: event.biometricUserId,
+          transactionId: event.transactionId,
+          eventType: event.eventType,
+          verificationType: event.verificationType || 'UNKNOWN',
+          eventTime,
+          processingStatus: 'ACCESS_DENIED',
+          accessAllowed: false,
+          failureReason: 'UNAUTHORIZED_DEVICE',
+          errorDetails: `Invalid or missing webhook secret for device ${device.name}`,
+          rawData: event.rawData || {},
+        });
+
+        return {
+          success: false,
+          accessAllowed: false,
+          reason: 'UNAUTHORIZED_DEVICE',
+          message: 'Unauthorized biometric device secret',
+          deviceId: device._id.toString(),
+          eventTime,
+          eventType: event.eventType,
+          verificationType: event.verificationType || 'UNKNOWN',
+          transactionId: event.transactionId,
+        };
+      }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
     // STEP 4: Idempotency & Duplicate Punch Prevention
     // ─────────────────────────────────────────────────────────────────────────
     // 4A: Check by Transaction ID if provided
@@ -159,7 +202,9 @@ export class BiometricService {
           deviceSerialNumber: device.serialNumber,
           gymId: device.gymId,
           adminId: device.adminId,
+          userType: existingTransaction.userType,
           memberId: existingTransaction.memberId,
+          staffId: existingTransaction.staffId,
           biometricUserId: event.biometricUserId,
           transactionId: event.transactionId,
           eventType: event.eventType,
@@ -178,7 +223,9 @@ export class BiometricService {
           reason: 'DUPLICATE_EVENT',
           message: `Transaction ${event.transactionId} has already been processed`,
           deviceId: device._id.toString(),
+          userType: existingTransaction.userType || undefined,
           memberId: existingTransaction.memberId?.toString(),
+          staffId: existingTransaction.staffId?.toString(),
           eventTime,
           eventType: event.eventType,
           verificationType: event.verificationType || 'UNKNOWN',
@@ -207,7 +254,9 @@ export class BiometricService {
           deviceSerialNumber: device.serialNumber,
           gymId: device.gymId,
           adminId: device.adminId,
+          userType: recentPunch.userType,
           memberId: recentPunch.memberId,
+          staffId: recentPunch.staffId,
           biometricUserId: event.biometricUserId,
           transactionId: event.transactionId,
           eventType: event.eventType,
@@ -226,7 +275,9 @@ export class BiometricService {
           reason: 'DUPLICATE_EVENT',
           message: `Duplicate punch ignored within ${duplicateWindowSeconds}s debounce window`,
           deviceId: device._id.toString(),
+          userType: recentPunch.userType || undefined,
           memberId: recentPunch.memberId?.toString(),
+          staffId: recentPunch.staffId?.toString(),
           eventTime,
           eventType: event.eventType,
           verificationType: event.verificationType || 'UNKNOWN',
@@ -283,9 +334,135 @@ export class BiometricService {
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    // STEP 7: Identify Associated Gym Member (Client)
+    // STEP 7: Resolve Member (Client) or Staff & Record Attendance
     // ─────────────────────────────────────────────────────────────────────────
-    const member = await Client.findById(biometricUser.memberId);
+    const resolvedUserType: BiometricUserType =
+      biometricUser.userType === 'staff' || (!!biometricUser.staffId && !biometricUser.memberId)
+        ? 'staff'
+        : 'member';
+
+    if (resolvedUserType === 'staff') {
+      const staff = biometricUser.staffId ? await Staff.findById(biometricUser.staffId) : null;
+
+      if (!staff) {
+        await this.createAuditLog({
+          deviceId: device._id,
+          deviceSerialNumber: device.serialNumber,
+          gymId: device.gymId,
+          adminId: device.adminId,
+          userType: 'staff',
+          staffId: biometricUser.staffId,
+          biometricUserId: event.biometricUserId,
+          transactionId: event.transactionId,
+          eventType: event.eventType,
+          verificationType: event.verificationType || 'UNKNOWN',
+          eventTime,
+          processingStatus: 'ACCESS_DENIED',
+          accessAllowed: false,
+          failureReason: 'STAFF_NOT_FOUND',
+          errorDetails: `Mapped staff record ${biometricUser.staffId} no longer exists`,
+          rawData: event.rawData || {},
+        });
+
+        return {
+          success: false,
+          accessAllowed: false,
+          reason: 'STAFF_NOT_FOUND',
+          message: 'Associated staff profile was not found',
+          deviceId: device._id.toString(),
+          userType: 'staff',
+          eventTime,
+          eventType: event.eventType,
+          verificationType: event.verificationType || 'UNKNOWN',
+          transactionId: event.transactionId,
+        };
+      }
+
+      if (staff.status === 'inactive') {
+        await this.createAuditLog({
+          deviceId: device._id,
+          deviceSerialNumber: device.serialNumber,
+          gymId: device.gymId,
+          adminId: device.adminId,
+          userType: 'staff',
+          staffId: staff._id,
+          biometricUserId: event.biometricUserId,
+          transactionId: event.transactionId,
+          eventType: event.eventType,
+          verificationType: event.verificationType || 'UNKNOWN',
+          eventTime,
+          processingStatus: 'ACCESS_DENIED',
+          accessAllowed: false,
+          failureReason: 'STAFF_INACTIVE',
+          errorDetails: `Staff member ${staff.fullName} is inactive`,
+          rawData: event.rawData || {},
+        });
+
+        return {
+          success: false,
+          accessAllowed: false,
+          reason: 'STAFF_INACTIVE',
+          message: `Staff account for ${staff.fullName} is currently inactive`,
+          deviceId: device._id.toString(),
+          userType: 'staff',
+          staffId: staff._id.toString(),
+          userName: staff.fullName,
+          eventTime,
+          eventType: event.eventType,
+          verificationType: event.verificationType || 'UNKNOWN',
+          transactionId: event.transactionId,
+        };
+      }
+
+      const staffAttendance = await this.recordStaffAttendance({
+        staffId: staff._id,
+        eventTime,
+        eventType: event.eventType,
+        sourceDeviceName: device.name,
+      });
+
+      await this.createAuditLog({
+        deviceId: device._id,
+        deviceSerialNumber: device.serialNumber,
+        gymId: device.gymId,
+        adminId: device.adminId,
+        userType: 'staff',
+        staffId: staff._id,
+        biometricUserId: event.biometricUserId,
+        transactionId: event.transactionId,
+        eventType: event.eventType,
+        verificationType: event.verificationType || 'UNKNOWN',
+        eventTime,
+        processingStatus: 'PROCESSED',
+        accessAllowed: true,
+        failureReason: null,
+        attendanceId: staffAttendance?._id,
+        attendanceModel: 'Attendance',
+        rawData: event.rawData || {},
+      });
+
+      biometricUser.lastSyncedAt = new Date();
+      await biometricUser.save();
+
+      return {
+        success: true,
+        accessAllowed: true,
+        reason: 'ACCESS_ALLOWED',
+        message: `Access granted for staff ${staff.fullName}`,
+        deviceId: device._id.toString(),
+        userType: 'staff',
+        staffId: staff._id.toString(),
+        userName: staff.fullName,
+        attendanceId: staffAttendance?._id ? staffAttendance._id.toString() : undefined,
+        eventTime,
+        eventType: event.eventType,
+        verificationType: event.verificationType || 'UNKNOWN',
+        transactionId: event.transactionId,
+      };
+    }
+
+    // Member flow
+    const member = biometricUser.memberId ? await Client.findById(biometricUser.memberId) : null;
 
     if (!member) {
       await this.createAuditLog({
@@ -293,6 +470,7 @@ export class BiometricService {
         deviceSerialNumber: device.serialNumber,
         gymId: device.gymId,
         adminId: device.adminId,
+        userType: 'member',
         memberId: biometricUser.memberId,
         biometricUserId: event.biometricUserId,
         transactionId: event.transactionId,
@@ -312,6 +490,7 @@ export class BiometricService {
         reason: 'MEMBER_NOT_FOUND',
         message: 'Associated gym member profile was not found',
         deviceId: device._id.toString(),
+        userType: 'member',
         eventTime,
         eventType: event.eventType,
         verificationType: event.verificationType || 'UNKNOWN',
@@ -330,6 +509,7 @@ export class BiometricService {
         deviceSerialNumber: device.serialNumber,
         gymId: device.gymId,
         adminId: device.adminId,
+        userType: 'member',
         memberId: new Types.ObjectId(member._id as string),
         biometricUserId: event.biometricUserId,
         transactionId: event.transactionId,
@@ -349,8 +529,10 @@ export class BiometricService {
         reason: accessCheck.reason,
         message: accessCheck.message,
         deviceId: device._id.toString(),
+        userType: 'member',
         memberId: member._id.toString(),
         memberName: member.fullName,
+        userName: member.fullName,
         eventTime,
         eventType: event.eventType,
         verificationType: event.verificationType || 'UNKNOWN',
@@ -379,6 +561,7 @@ export class BiometricService {
       deviceSerialNumber: device.serialNumber,
       gymId: device.gymId,
       adminId: device.adminId,
+      userType: 'member',
       memberId: new Types.ObjectId(member._id as string),
       biometricUserId: event.biometricUserId,
       transactionId: event.transactionId,
@@ -389,6 +572,7 @@ export class BiometricService {
       accessAllowed: true,
       failureReason: null,
       attendanceId: attendanceRecord?._id,
+      attendanceModel: 'ClientAttendance',
       rawData: event.rawData || {},
     });
 
@@ -402,8 +586,10 @@ export class BiometricService {
       reason: 'ACCESS_ALLOWED',
       message: `Access granted for ${member.fullName}`,
       deviceId: device._id.toString(),
+      userType: 'member',
       memberId: member._id.toString(),
       memberName: member.fullName,
+      userName: member.fullName,
       attendanceId: attendanceRecord?._id ? attendanceRecord._id.toString() : undefined,
       eventTime,
       eventType: event.eventType,
@@ -530,6 +716,53 @@ export class BiometricService {
   }
 
   /**
+   * Seamlessly creates/updates records in the existing Staff Attendance collection
+   */
+  private static async recordStaffAttendance(params: {
+    staffId: Types.ObjectId;
+    eventTime: Date;
+    eventType: string;
+    sourceDeviceName: string;
+  }) {
+    const { staffId, eventTime, eventType, sourceDeviceName } = params;
+    const m = moment(eventTime).tz(BIOMETRIC_CONSTANTS.TIMEZONE);
+    const dayStart = m.clone().startOf('day').toDate();
+    const dayEnd = m.clone().endOf('day').toDate();
+
+    let record = await Attendance.findOne({
+      staffId,
+      date: { $gte: dayStart, $lte: dayEnd },
+    });
+
+    if (!record) {
+      record = await Attendance.create({
+        staffId,
+        date: dayStart,
+        status: 'present',
+        checkInTime: eventTime,
+        notes: `Biometric Entry (${sourceDeviceName})`.slice(0, 500),
+      });
+    } else {
+      let dirty = false;
+      if (!record.checkInTime) {
+        record.checkInTime = eventTime;
+        if (record.status === 'absent') record.status = 'present';
+        dirty = true;
+      } else if (eventType === 'CHECK_OUT' || !record.checkOutTime) {
+        record.checkOutTime = eventTime;
+        const exitNote = `Biometric Exit (${sourceDeviceName})`;
+        record.notes = (record.notes ? `${record.notes} | ${exitNote}` : exitNote).slice(0, 500);
+        dirty = true;
+      }
+      if (dirty) {
+        await record.save();
+      }
+    }
+
+    return record;
+  }
+
+  /**
    * Helper to write raw & processed audit event logs
    */
   public static async createAuditLog(params: {
@@ -537,7 +770,9 @@ export class BiometricService {
     deviceSerialNumber?: string;
     gymId?: Types.ObjectId | null;
     adminId?: Types.ObjectId | null;
+    userType?: BiometricUserType | null;
     memberId?: Types.ObjectId | null;
+    staffId?: Types.ObjectId | null;
     biometricUserId: string;
     transactionId?: string | null;
     eventType: string;
@@ -547,6 +782,7 @@ export class BiometricService {
     accessAllowed: boolean;
     failureReason?: string | null;
     attendanceId?: Types.ObjectId | null;
+    attendanceModel?: 'ClientAttendance' | 'Attendance' | null;
     rawData?: Record<string, any>;
     errorDetails?: string | null;
   }) {
@@ -579,6 +815,7 @@ export class BiometricService {
     ipAddress?: string;
     port?: number;
     duplicateWindowSeconds?: number;
+    webhookSecret?: string | null;
     metadata?: Record<string, any>;
   }) {
     const serial = data.serialNumber.trim().toUpperCase();
@@ -588,7 +825,10 @@ export class BiometricService {
     });
 
     if (existing) {
-      throw new Error(`Device with serial number ${serial} is already registered in this gym branch`);
+      throw new ApiError(
+        HttpStatusCode.CONFLICT,
+        `Device with serial number ${serial} is already registered in this gym branch`
+      );
     }
 
     return await BiometricDevice.create({
@@ -629,7 +869,9 @@ export class BiometricService {
   // ───────────────────────────────────────────────────────────────────────────
 
   public static async mapBiometricUser(data: {
-    memberId: string;
+    userType?: BiometricUserType;
+    memberId?: string;
+    staffId?: string;
     deviceId: string;
     gymId: string;
     adminId: string;
@@ -638,17 +880,27 @@ export class BiometricService {
     metadata?: Record<string, any>;
   }) {
     const bUid = String(data.biometricUserId).trim();
+    const userType: BiometricUserType =
+      data.userType === 'staff' || (!!data.staffId && !data.memberId) ? 'staff' : 'member';
 
-    // Verify Member exists
-    const member = await Client.findById(data.memberId);
-    if (!member) {
-      throw new Error('Member (Client) profile does not exist');
+    if (userType === 'staff') {
+      if (!data.staffId) throw new ApiError(HttpStatusCode.BAD_REQUEST, 'Staff ID is required for staff mapping');
+      const staff = await Staff.findById(data.staffId);
+      if (!staff) {
+        throw new ApiError(HttpStatusCode.NOT_FOUND, 'Staff profile does not exist');
+      }
+    } else {
+      if (!data.memberId) throw new ApiError(HttpStatusCode.BAD_REQUEST, 'Member (Client) ID is required for member mapping');
+      const member = await Client.findById(data.memberId);
+      if (!member) {
+        throw new ApiError(HttpStatusCode.NOT_FOUND, 'Member (Client) profile does not exist');
+      }
     }
 
     // Verify Device exists
     const device = await BiometricDevice.findById(data.deviceId);
     if (!device) {
-      throw new Error('Biometric device does not exist');
+      throw new ApiError(HttpStatusCode.NOT_FOUND, 'Biometric device does not exist');
     }
 
     // Check existing mapping on this device
@@ -658,19 +910,27 @@ export class BiometricService {
     });
 
     if (existing) {
-      if (existing.memberId.toString() === data.memberId) {
+      const sameTarget =
+        userType === 'staff'
+          ? existing.userType === 'staff' && existing.staffId?.toString() === data.staffId
+          : existing.userType !== 'staff' && existing.memberId?.toString() === data.memberId;
+
+      if (sameTarget) {
         existing.status = data.status || 'active';
         existing.metadata = data.metadata || existing.metadata;
         return await existing.save();
       } else {
-        throw new Error(
-          `Biometric user ID ${bUid} on device "${device.name}" is already mapped to another member`
+        throw new ApiError(
+          HttpStatusCode.CONFLICT,
+          `Biometric user ID ${bUid} on device "${device.name}" is already mapped to another ${existing.userType || 'member'}`
         );
       }
     }
 
     return await BiometricUser.create({
-      memberId: data.memberId,
+      userType,
+      memberId: userType === 'member' ? data.memberId : null,
+      staffId: userType === 'staff' ? data.staffId : null,
       deviceId: data.deviceId,
       gymId: data.gymId || device.gymId,
       adminId: data.adminId || device.adminId,
@@ -683,19 +943,24 @@ export class BiometricService {
 
   public static async getBiometricUsers(filter: {
     deviceId?: string;
+    userType?: BiometricUserType;
     memberId?: string;
+    staffId?: string;
     gymId?: string;
     adminId?: string;
   }) {
     const query: any = {};
     if (filter.deviceId) query.deviceId = filter.deviceId;
+    if (filter.userType) query.userType = filter.userType;
     if (filter.memberId) query.memberId = filter.memberId;
+    if (filter.staffId) query.staffId = filter.staffId;
     if (filter.gymId) query.gymId = filter.gymId;
     if (filter.adminId) query.adminId = filter.adminId;
 
     return await BiometricUser.find(query)
       .populate('memberId', 'fullName email contactNumber status startDate endDate plan')
-      .populate('deviceId', 'name serialNumber status deviceType')
+      .populate('staffId', 'fullName email contactNumber position status')
+      .populate('deviceId', 'name serialNumber status deviceType manufacturer')
       .sort({ createdAt: -1 });
   }
 

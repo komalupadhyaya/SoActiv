@@ -6,6 +6,7 @@ import type {
   BiometricVerificationType,
   BiometricProcessingStatus,
   BiometricReasonCode,
+  BiometricUserType,
 } from '../biometric/biometric.types';
 
 export interface IBiometricEventLog extends Document {
@@ -14,7 +15,9 @@ export interface IBiometricEventLog extends Document {
   deviceSerialNumber?: string;
   gymId?: Types.ObjectId | null;
   adminId?: Types.ObjectId | null;
+  userType?: BiometricUserType | null;
   memberId?: Types.ObjectId | null;
+  staffId?: Types.ObjectId | null;
   biometricUserId: string;
   transactionId?: string | null;
   eventType: BiometricEventType;
@@ -24,6 +27,7 @@ export interface IBiometricEventLog extends Document {
   accessAllowed: boolean;
   failureReason?: BiometricReasonCode | string | null;
   attendanceId?: Types.ObjectId | null;
+  attendanceModel?: 'ClientAttendance' | 'Attendance' | null;
   rawData?: Record<string, any>;
   processedAt: Date;
   errorDetails?: string | null;
@@ -57,9 +61,21 @@ const biometricEventLogSchema = new Schema<IBiometricEventLog>(
       default: null,
       index: true,
     },
+    userType: {
+      type: String,
+      enum: ['member', 'staff'],
+      default: null,
+      index: true,
+    },
     memberId: {
       type: Schema.Types.ObjectId,
       ref: 'Client',
+      default: null,
+      index: true,
+    },
+    staffId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Staff',
       default: null,
       index: true,
     },
@@ -99,6 +115,7 @@ const biometricEventLogSchema = new Schema<IBiometricEventLog>(
         'UNKNOWN_USER',
         'DEVICE_DISABLED',
         'MEMBERSHIP_DENIED',
+        'ACCESS_DENIED',
         'PROCESSING_FAILED',
       ],
       default: 'RECEIVED',
@@ -114,7 +131,11 @@ const biometricEventLogSchema = new Schema<IBiometricEventLog>(
     },
     attendanceId: {
       type: Schema.Types.ObjectId,
-      ref: 'ClientAttendance',
+      default: null,
+    },
+    attendanceModel: {
+      type: String,
+      enum: ['ClientAttendance', 'Attendance'],
       default: null,
     },
     rawData: {

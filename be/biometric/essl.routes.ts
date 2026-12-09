@@ -120,7 +120,7 @@ esslRouter.post('/cdata', async (req: Request, res: Response) => {
       const result = await BiometricService.processBiometricEvent(normalizedEvent);
 
       console.log(
-        `[eSSL] PIN=${parsed.pin} | ${result.accessAllowed ? '✅ ACCESS_ALLOWED' : '❌ ' + result.reason} | ${result.memberName || 'Unknown'}`
+        `[eSSL] PIN=${parsed.pin} | ${result.userType || 'unknown'} | ${result.accessAllowed ? '✅ ACCESS_ALLOWED' : '❌ ' + result.reason} | ${result.userName || result.memberName || 'Unknown'}`
       );
 
       processedCount++;
