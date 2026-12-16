@@ -14,6 +14,7 @@ export interface IGymFeatures {
 }
 
 export interface IGym extends Document {
+  _id: Types.ObjectId;
   name: string;
   address?: string;
   phone?: string;

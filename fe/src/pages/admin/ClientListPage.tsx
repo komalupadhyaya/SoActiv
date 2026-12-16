@@ -547,10 +547,30 @@ export const ClientListPage: React.FC = () => {
     validityParam,
   ]);
 
+  // Determine whether a member's membership is expired/inactive (including stale DB status when endDate has passed)
+  const isClientInactive = (c: Client) => {
+    if (c.status === 'expired' || c.status === 'pending' || c.status === 'inactive') {
+      return true;
+    }
+    if (c.remainingDays !== undefined && c.remainingDays <= 0) {
+      return true;
+    }
+    if (c.endDate) {
+      const end = new Date(c.endDate);
+      if (!Number.isNaN(end.getTime())) {
+        end.setHours(23, 59, 59, 999);
+        if (end.getTime() < Date.now()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   // Actual counts based on segment
   const totalCount = segmentClients.length;
-  const activeCount = segmentClients.filter((c) => c.status === 'active' && (c.remainingDays === undefined || c.remainingDays > 0)).length;
-  const inactiveCount = segmentClients.filter((c) => c.status === 'expired' || c.status === 'pending' || c.status === 'inactive' || (c.remainingDays !== undefined && c.remainingDays <= 0)).length;
+  const activeCount = segmentClients.filter((c) => !isClientInactive(c)).length;
+  const inactiveCount = segmentClients.filter((c) => isClientInactive(c)).length;
 
   const archivedTotalCount = archivedClients.length;
   const archivedActiveCount = archivedClients.filter((c) => c.status === 'active').length;
@@ -561,9 +581,9 @@ export const ClientListPage: React.FC = () => {
     let list = segmentClients;
 
     if (clientCategoryFilter === 'Active Clients' || statusParam === 'active' || actstsParam === '0') {
-      list = list.filter((c) => c.status === 'active' && (c.remainingDays === undefined || c.remainingDays > 0));
+      list = list.filter((c) => !isClientInactive(c));
     } else if (clientCategoryFilter === 'Inactive Clients' || statusParam === 'expired' || actstsParam === '1') {
-      list = list.filter((c) => c.status === 'expired' || c.status === 'pending' || c.status === 'inactive' || (c.remainingDays !== undefined && c.remainingDays <= 0));
+      list = list.filter((c) => isClientInactive(c));
     }
 
     return list;
@@ -1715,7 +1735,7 @@ export const ClientListPage: React.FC = () => {
                       <tr
                         key={client._id}
                         className={`transition-colors ${
-                          isArchivedView || client.status === 'expired' || client.status === 'inactive' || (client.remainingDays !== undefined && client.remainingDays <= 0)
+                          isArchivedView || isClientInactive(client)
                             ? 'bg-[#fbeae7] dark:bg-rose-950/20 hover:bg-[#f6dad5]'
                             : 'hover:bg-gray-50/70 dark:hover:bg-gray-800/40'
                         }`}

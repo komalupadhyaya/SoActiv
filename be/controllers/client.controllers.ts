@@ -361,6 +361,48 @@ export const createClient = asyncHandler(async (req: Request, res: Response) => 
 /**
  * GET ALL CLIENTS
  */
+/**
+ * Sync expired statuses in DB for active clients whose endDate has passed,
+ * and refresh remainingDays on returned client documents.
+ */
+const syncClientValidity = async (scopeFilter: FilterQuery<IClient>) => {
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+
+  await Client.updateMany(
+    {
+      ...scopeFilter,
+      status: 'active',
+      endDate: { $lt: startOfToday },
+    },
+    {
+      $set: { status: 'expired', remainingDays: 0 },
+    }
+  );
+};
+
+const refreshClientRemainingDays = (clients: IClient[]) => {
+  const now = new Date();
+  for (const client of clients) {
+    if (client.status === 'inactive') {
+      client.remainingDays = 0;
+      continue;
+    }
+    if (client.endDate) {
+      const endOfValidity = new Date(client.endDate);
+      endOfValidity.setHours(23, 59, 59, 999);
+      const diff = Math.max(
+        0,
+        Math.ceil((endOfValidity.getTime() - now.getTime()) / (1000 * 3600 * 24))
+      );
+      client.remainingDays = diff;
+      if (diff <= 0 && client.status === 'active') {
+        client.status = 'expired';
+      }
+    }
+  }
+};
+
 export const getAllClients = asyncHandler(async (req: Request, res: Response) => {
   const user = (req as any).user;
   if (user && user.role === 'staff' && user.position === 'cleaner') {
@@ -369,13 +411,16 @@ export const getAllClients = asyncHandler(async (req: Request, res: Response) =>
 
   // If the user is a member, they should only see their own client record (matched by email)
   if (user.role === 'member') {
-    const clients = await Client.find({ email: user.email.toLowerCase() })
+    const memberScope: FilterQuery<IClient> = { email: user.email.toLowerCase() };
+    await syncClientValidity(memberScope);
+    const clients = await Client.find(memberScope)
       .populate([
         { path: 'salesRep', select: 'fullName' },
         { path: 'memberManager', select: 'fullName' },
         { path: 'trainer', select: 'fullName' },
         { path: 'personalTrainer', select: 'fullName' },
       ]);
+    refreshClientRemainingDays(clients);
     return res.json({ success: true, count: clients.length, data: clients });
   }
 
@@ -405,6 +450,8 @@ export const getAllClients = asyncHandler(async (req: Request, res: Response) =>
   // 3. Build Query
   const { search, status, plan, timing } = req.query;
   const baseQuery: FilterQuery<IClient> = { userId: ownerId, ...extraFilter };
+  await syncClientValidity(baseQuery);
+
   const query: FilterQuery<IClient> = { ...baseQuery };
 
   if (search) {
@@ -423,7 +470,7 @@ export const getAllClients = asyncHandler(async (req: Request, res: Response) =>
     Object.assign(query, baseQuery);
   }
 
-  if (['active', 'expired', 'pending'].includes(status as string)) query.status = status as any;
+  if (['active', 'expired', 'pending', 'inactive'].includes(status as string)) query.status = status as any;
   if (['basic', 'premium'].includes(plan as string)) query.plan = plan as any;
   if (timing) query.timing = { $regex: timing as string, $options: 'i' };
 
@@ -436,6 +483,7 @@ export const getAllClients = asyncHandler(async (req: Request, res: Response) =>
       { path: 'personalTrainer', select: 'fullName' },
     ]);
 
+  refreshClientRemainingDays(clients);
   res.json({ success: true, count: clients.length, data: clients });
 });
 
@@ -450,6 +498,8 @@ export const getClientById = asyncHandler(async (req: Request, res: Response) =>
   const ownerId = await getOwnerId(req);
   const { id } = req.params;
 
+  await syncClientValidity({ _id: id, userId: ownerId });
+
   // IMPORTANT: Ensure we only fetch if userId matches Owner ID
   const client = await Client.findOne({ _id: id, userId: ownerId }).populate([
     { path: 'salesRep', select: 'fullName' },
@@ -459,6 +509,8 @@ export const getClientById = asyncHandler(async (req: Request, res: Response) =>
   ]);
 
   if (!client) return res.status(404).json({ success: false, message: 'Client not found' });
+
+  refreshClientRemainingDays([client]);
 
   // TODO: Add strict read permission check for Trainer/Sales if necessary here too,
   // currently assuming if they have ID they can view details (common pattern)

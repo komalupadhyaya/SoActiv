@@ -6,15 +6,9 @@ import {
   SlidersHorizontal,
   X,
   Edit,
-  Trash2,
   Phone,
-  Mail,
-  Calendar,
   Eye,
   Activity,
-  CheckCircle,
-  Clock,
-  User,
   Upload,
 } from 'lucide-react';
 import { useEnquiry, IEnquiry } from '../../hooks/useEnquiry';
@@ -57,13 +51,15 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
 
   // Top Date / Quick filter
-  const [quickDateFilter, setQuickDateFilter] = useState<string>(isArchiveMode ? 'today' : 'last_30_days');
-  const [appliedQuickDateFilter, setAppliedQuickDateFilter] = useState<string>(isArchiveMode ? 'today' : '');
+  const [quickDateFilter, setQuickDateFilter] = useState<string>(isArchiveMode ? 'all' : 'last_30_days');
+  const [appliedQuickDateFilter, setAppliedQuickDateFilter] = useState<string>('');
 
   useEffect(() => {
+    setCurrentPage(1);
+    setSelectedEnquiryIds([]);
     if (isArchiveMode) {
-      setQuickDateFilter('today');
-      setAppliedQuickDateFilter('today');
+      setQuickDateFilter('all');
+      setAppliedQuickDateFilter('');
       document.title = 'SoActiv - Archived List';
     } else {
       setQuickDateFilter('last_30_days');
@@ -92,8 +88,6 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
   const [filterStaff, setFilterStaff] = useState('');
   const [filterMale, setFilterMale] = useState(false);
   const [filterFemale, setFilterFemale] = useState(false);
-  const [filterFitnessGoal, setFilterFitnessGoal] = useState('');
-  const [filterMissedCall, setFilterMissedCall] = useState(false);
   const [filterCold, setFilterCold] = useState(false);
   const [filterHot, setFilterHot] = useState(false);
   const [filterWarm, setFilterWarm] = useState(false);
@@ -143,7 +137,7 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
     loading,
     error,
     refreshEnquiries,
-    deleteEnquiry,
+    bulkUpload,
     updateEnquiry,
     assignStaff,
     isAdmin,
@@ -400,8 +394,6 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
     setFilterStaff('');
     setFilterMale(false);
     setFilterFemale(false);
-    setFilterFitnessGoal('');
-    setFilterMissedCall(false);
     setFilterCold(false);
     setFilterHot(false);
     setFilterWarm(false);
@@ -411,7 +403,6 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
     setStaffFilter('');
     setQuickDateFilter('');
     setAppliedQuickDateFilter('');
-    setShowOnlyArchive(false);
   };
 
   // 3 KPI Cards Stats Calculation matching Image 1
@@ -1786,9 +1777,13 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
       <BulkUploadModal
         isOpen={isBulkUploadModalOpen}
         onClose={() => setIsBulkUploadModalOpen(false)}
-        onUploadSuccess={(result) => {
-          setUploadResult(result);
-          setIsResultsModalOpen(true);
+        onUpload={async (file) => {
+          const result = await bulkUpload(file);
+          if (result) {
+            setUploadResult(result);
+            setIsResultsModalOpen(true);
+          }
+          return result;
         }}
       />
 
@@ -1813,7 +1808,7 @@ export const EnquiriesPage: React.FC<EnquiriesPageProps> = ({ isArchivePage = fa
         cancelText={confirmState.cancelText}
         type={confirmState.type}
         onConfirm={handleConfirm}
-        onCancel={handleCancel}
+        onClose={handleCancel}
       />
     </div>
   );
